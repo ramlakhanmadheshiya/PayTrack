@@ -50,7 +50,7 @@ func _fill() -> void:
 	UI.clear(_list)
 	var workers: Array = DB.sheet_workers(sheet_id, mill_id)
 	var q := query.strip_edges().to_lower()
-	_list.add_child(UI.section_title(Lang.t("workers_n", [workers.size()]), UI.small_button(Lang.t("add_worker"), "tinted", func(): add_worker(sheet_id, mill_id), "plus")))
+	_list.add_child(UI.section_title(Lang.t("workers_n", [workers.size()]), UI.small_button(Lang.t("add_workers"), "tinted", func(): add_worker(sheet_id, mill_id), "plus")))
 	var c := UI.card()
 	var body := UI.card_body(c)
 	var n := 0
@@ -67,8 +67,26 @@ func _fill() -> void:
 	if shown == 0:
 		body.add_child(UI.margin(UI.wrapped(UI.label(Lang.t("no_match") if q != "" else Lang.t("no_workers"), UI.S_SUB, UI.TEXT2)), 16, 14, 16, 14))
 	_list.add_child(UI.margin(c, 16, 0, 16, 0))
+	if workers.is_empty() and DB.has_copyable_mill(mill_id, sheet_id):
+		_list.add_child(UI.margin(_copy_card(), 16, 12, 16, 0))
 	if not workers.is_empty():
 		_list.add_child(UI.footnote(Lang.t("sheet_att_help")))
+
+
+func _copy_card() -> Control:
+	var t := Tap.new()
+	t.set_styles(UI.pad(UI.box(UI.CARD, 12), 16, 12), UI.pad(UI.box(UI.FILL_PRESSED, 12), 16, 12))
+	var h := UI.hbox(12)
+	h.add_child(Icons.make("people", UI.ACCENT, 22))
+	var v := UI.vbox(2)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_child(UI.label(Lang.t("copy_from_mill"), UI.S_BODY, UI.ACCENT, 600))
+	v.add_child(UI.wrapped(UI.label(Lang.t("copy_from_mill_sub"), UI.S_SUB, UI.TEXT2)))
+	h.add_child(v)
+	h.add_child(Icons.make("chevron", UI.TEXT3, 14))
+	t.add_child_ignoring(h)
+	t.tapped.connect(func(): CopyWorkersSheet.open_from(mill_id, sheet_id))
+	return t
 
 
 func _worker_block(w: Dictionary, p: Dictionary, n: int) -> Control:
@@ -108,27 +126,7 @@ func _num(value: float, label: String, caption: String, pid: String, post: Strin
 
 
 static func add_worker(sid: String, mid: String) -> void:
-	## Choose someone already in PayTrack or type a new name, then their work.
-	var s := Sheet.new(Lang.t("add_worker"))
-	UI.app.present(s)
-	s.body.add_theme_constant_override("separation", 10)
-	s.body.add_child(UI.wrapped(UI.label(Lang.t("pick_or_new", [DB.mill(mid).name]), UI.S_SUB, UI.TEXT2)))
-	var exclude := []
-	for w in DB.sheet_workers(sid, mid):
-		exclude.append(w.person_id)
-	var l := PersonList.new()
-	l.exclude = exclude
-	l.allow_add = true
-	l.show_recent = false
-	l.on_pick = func(pid):
-		s.close()
-		SheetWorkSheet.open(sid, mid, pid)
-	l.on_add = func(nm: String):
-		var p := DB.add_person(nm)
-		s.close()
-		SheetWorkSheet.open(sid, mid, p.id)
-	s.body.add_child(l)
-	l.open_keyboard.call_deferred()
+	AddWorkersSheet.open(mid, sid)
 
 
 func _worker_menu(pid: String) -> void:
@@ -143,10 +141,13 @@ func _worker_menu(pid: String) -> void:
 func _menu() -> void:
 	var m := DB.mill(mill_id)
 	var sh := DB.sheet(sheet_id)
-	UI.app.menu(m.name, [
-		[Lang.t("add_worker"), "plus", func(): add_worker(sheet_id, mill_id)],
-		[Lang.t("remove_from_sheet"), "trash", func():
-			UI.app.confirm(Lang.t("remove_from_sheet"), Lang.t("remove_mill_sheet_q", [m.name, Lang.month_ym(sh.ym)]), Lang.t("remove"), func():
-				DB.sheet_remove_mill(sheet_id, mill_id)
-				UI.app.pop(), true), true],
-	])
+	var items := [[Lang.t("add_workers"), "plus", func(): add_worker(sheet_id, mill_id)]]
+	if DB.has_copyable_mill(mill_id, sheet_id):
+		items.append([Lang.t("copy_from_mill"), "import", func(): CopyWorkersSheet.open_from(mill_id, sheet_id)])
+	if not DB.sheet_workers(sheet_id, mill_id).is_empty() and DB.mills_list().size() > 1:
+		items.append([Lang.t("copy_to_mills"), "export", func(): CopyWorkersSheet.open_to(mill_id, sheet_id)])
+	items.append([Lang.t("remove_from_sheet"), "trash", func():
+		UI.app.confirm(Lang.t("remove_from_sheet"), Lang.t("remove_mill_sheet_q", [m.name, Lang.month_ym(sh.ym)]), Lang.t("remove"), func():
+			DB.sheet_remove_mill(sheet_id, mill_id)
+			UI.app.pop(), true), true])
+	UI.app.menu(m.name, items)

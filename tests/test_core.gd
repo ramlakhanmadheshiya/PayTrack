@@ -33,6 +33,7 @@ func _initialize() -> void:
 	test_rates_effective()
 	test_undo_and_edit_rules()
 	test_export_import()
+	test_batch_and_copy_workers()
 	print("\nCore tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
@@ -356,3 +357,61 @@ func test_export_import() -> void:
 	check(db.live_balance(p.khata_id) is int, "balance is int after JSON")
 	eq(db.parse_import("{\"hello\":1}").get("error", ""), "err_not_paytrack", "rejects other files")
 	eq(db.parse_import("not json").get("error", ""), "err_not_paytrack", "rejects junk")
+
+
+func test_batch_and_copy_workers() -> void:
+	db.reset_for_tests()
+	# EN/HI string parity check.
+	for k in Strings.EN:
+		check(Strings.HI.has(k), "HI has key " + k)
+	for k in Strings.HI:
+		check(Strings.EN.has(k), "EN has key " + k)
+
+	var m1: Dictionary = db.add_mill("Ganga", 285, 420)
+	var m2: Dictionary = db.add_mill("Kaveri", 300, 400)
+	var m3: Dictionary = db.add_mill("Yamuna", 310, 410)
+	var p1: Dictionary = db.add_person("Asha")
+	var p2: Dictionary = db.add_person("Bala")
+	var p3: Dictionary = db.add_person("Chetan", [], 25000)
+	var p4: Dictionary = db.add_person("Deepa")
+	db.set_person_archived(p4.id, true)
+
+	# Batch add directly to mill 1 (archived person is skipped).
+	var added: int = db.add_mill_workers(m1.id, [
+		{"person_id": p1.id, "posts": ["F", "H"]},
+		{"person_id": p2.id, "posts": ["H"]},
+		{"person_id": p3.id, "posts": ["BM"]},
+		{"person_id": p4.id, "posts": ["H"]},
+	])
+	eq(added, 3, "batch added 3 active workers to mill 1")
+	eq(db.posts_at(p1.id, m1.id), ["F", "H"], "p1 posts saved")
+	eq(db.posts_at(p3.id, m1.id), ["BM"], "p3 master post saved")
+
+	# Partial copy to mill 2, then full copy skips already-present worker.
+	eq(db.copy_mill_workers(m2.id, m1.id, [p1.id]), 1, "partial copy adds 1")
+	eq(db.copy_mill_workers(m2.id, m1.id), 2, "full copy adds remaining 2")
+	eq(db.posts_at(p2.id, m2.id), ["H"], "copied p2 post")
+	eq(db.copy_mill_workers(m2.id, m1.id), 0, "second copy adds 0")
+
+	# Sheet batch add & sheet copy (including auto-adding destination mill to sheet).
+	var sh: Dictionary = db.add_sheet("2026-10")
+	db.sheet_add_mills(sh.id, [m1.id])
+	var sa: int = db.sheet_add_workers(sh.id, m1.id, [
+		{"person_id": p2.id, "posts": ["F"]},
+		{"person_id": p1.id, "posts": ["H"]},
+		{"person_id": p3.id, "posts": ["BM"]},
+	])
+	eq(sa, 3, "sheet batch add 3 workers")
+	var copied_sheet: int = db.sheet_copy_mill_workers(sh.id, m3.id, m1.id)
+	eq(copied_sheet, 3, "sheet copy to m3 adds 3 and adds m3 to sheet")
+	check(m3.id in db.sheet_mill_ids(sh.id), "m3 added to sheet automatically")
+	var m3_names := []
+	for w in db.sheet_workers(sh.id, m3.id):
+		m3_names.append(db.person(w.person_id).name)
+	eq(m3_names, ["Bala", "Asha", "Chetan"], "sheet copy preserves sheet order")
+	eq(db.sheet_posts(sh.id, m3.id, p2.id), ["F"], "sheet copy preserves sheet posts")
+
+	# Next month sheet: m1 isn't added to Nov yet, copying from m1 falls back to Oct sheet.
+	var sh2: Dictionary = db.add_sheet("2026-11")
+	db.sheet_add_mills(sh2.id, [m2.id])
+	eq(db.sheet_copy_mill_workers(sh2.id, m2.id, m1.id), 3, "falls back to earlier sheet for source mill")

@@ -8,6 +8,7 @@ var f_rate := 0.0
 var h_rate := 0.0
 var _err: Label
 var hi_field: TextField
+var _workers_box: VBoxContainer
 
 
 static func open(mid: String) -> void:
@@ -44,6 +45,10 @@ func build() -> void:
 	body.add_child(_err)
 	body.add_child(UI.spacer(8))
 	if mill_id != "":
+		_workers_box = UI.vbox(6)
+		body.add_child(_workers_box)
+		_rebuild_workers()
+		body.add_child(UI.spacer(8))
 		var archived: bool = DB.mill(mill_id).get("archived", false)
 		var hc := UI.card()
 		UI.add_rows(hc, [UI.row(Lang.t("hide_mill"), Lang.t("hide_mill_help2"), UI.switch(archived, func(v):
@@ -56,6 +61,24 @@ func build() -> void:
 			body.add_child(UI.button(Lang.t("delete_mill"), "danger", _delete, "trash"))
 	else:
 		_open_keyboard.call_deferred()
+
+
+func _rebuild_workers() -> void:
+	if _workers_box == null or not is_instance_valid(_workers_box):
+		return
+	UI.clear(_workers_box)
+	var nw := DB.mill_workers(mill_id).size()
+	_workers_box.add_child(UI.label(Lang.t("workers_n", [nw]), UI.S_CAP, UI.TEXT2, 600))
+	var wc := UI.card()
+	var rows := [
+		UI.row(Lang.t("add_workers"), "", null, func(): AddWorkersSheet.open(mill_id, "", _rebuild_workers), true, Icons.make("plus", UI.ACCENT, 20)),
+	]
+	if DB.has_copyable_mill(mill_id):
+		rows.append(UI.row(Lang.t("copy_from_mill"), "", null, func(): CopyWorkersSheet.open_from(mill_id, "", _rebuild_workers), true, Icons.make("import", UI.ACCENT, 20)))
+	if nw > 0 and DB.mills_list().size() > 1:
+		rows.append(UI.row(Lang.t("copy_to_mills"), "", null, func(): CopyWorkersSheet.open_to(mill_id, "", _rebuild_workers), true, Icons.make("export", UI.ACCENT, 20)))
+	UI.add_rows(wc, rows)
+	_workers_box.add_child(wc)
 
 
 func _open_keyboard() -> void:

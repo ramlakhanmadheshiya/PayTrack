@@ -38,6 +38,9 @@ func _build_mills(b: VBoxContainer) -> void:
 	for m in mills:
 		var id: String = m.id
 		var rates := "F ₹%s  ·  H ₹%s" % [Money.group(DB.mill_rate(id, "F", today)), Money.group(DB.mill_rate(id, "H", today))]
+		var nw := DB.mill_workers(id).size()
+		if nw > 0:
+			rates += "  ·  " + Lang.t("n_workers", [nw])
 		rows.append(UI.row(m.name, rates, null, func(): MillEditSheet.open(id), true, Icons.make("mill", UI.ACCENT, 22)))
 	if rows.is_empty():
 		UI.card_body(c).add_child(UI.margin(UI.wrapped(UI.label(Lang.t("no_mills_body"), UI.S_SUB, UI.TEXT2)), 16, 14, 16, 14))

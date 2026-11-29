@@ -347,7 +347,7 @@ func person_name_taken(name: String, except_id := "") -> bool:
 	return not p.is_empty() and p.id != except_id
 
 
-func add_person(name: String, posts: Array = [], salary := 0, salary_from := "") -> Dictionary:
+func add_person(name: String, posts: Array = [], salary := 0, salary_from := "", save_now := true) -> Dictionary:
 	var p := {
 		"id": new_id("p"),
 		"name": name.strip_edges(),
@@ -367,7 +367,8 @@ func add_person(name: String, posts: Array = [], salary := 0, salary_from := "")
 	data.people.append(p)
 	data.khatas.append(k)
 	log_event("person_added", [p.name])
-	save()
+	if save_now:
+		save()
 	return p
 
 
@@ -1368,6 +1369,170 @@ func _remember_posts(pid: String, mid: String, posts: Array) -> void:
 	for post in posts:
 		if not has_post(pid, mid, post):
 			person(pid).posts.append({"mill_id": mid, "post": post})
+
+
+static func ordered_posts(posts: Array) -> Array:
+	var out := []
+	for post in POSTS:
+		if post in posts:
+			out.append(post)
+	return out
+
+
+func _apply_mill_workers(mid: String, items: Array) -> int:
+	if mill(mid).is_empty():
+		return 0
+	var added := 0
+	for item in items:
+		var pid := String(item.get("person_id", ""))
+		var p := person(pid)
+		if p.is_empty() or p.get("archived", false):
+			continue
+		if not posts_at(pid, mid).is_empty():
+			continue
+		var ordered := ordered_posts(item.get("posts", []))
+		if ordered.is_empty():
+			continue
+		_remember_posts(pid, mid, ordered)
+		added += 1
+	return added
+
+
+func add_mill_workers(mid: String, items: Array) -> int:
+	var added := _apply_mill_workers(mid, items)
+	if added > 0:
+		log_event("mill_workers_added", [mill(mid).name, added])
+		save()
+	return added
+
+
+func _apply_sheet_workers(sid: String, mid: String, items: Array) -> int:
+	var sm := _sheet_mill(sid, mid)
+	if sm.is_empty():
+		return 0
+	var have := {}
+	for w in sm.workers:
+		have[w.person_id] = true
+	var added := 0
+	for item in items:
+		var pid := String(item.get("person_id", ""))
+		var p := person(pid)
+		if p.is_empty() or p.get("archived", false) or have.has(pid):
+			continue
+		var ordered := ordered_posts(item.get("posts", []))
+		if ordered.is_empty():
+			continue
+		sm.workers.append({"person_id": pid, "posts": ordered})
+		have[pid] = true
+		_remember_posts(pid, mid, ordered)
+		added += 1
+	return added
+
+
+func sheet_add_workers(sid: String, mid: String, items: Array) -> int:
+	var added := _apply_sheet_workers(sid, mid, items)
+	if added > 0:
+		log_event("sheet_workers_added", [sheet(sid).ym, mill(mid).name, added])
+		save()
+	return added
+
+
+func _sheet_workers_items(sid: String, mid: String) -> Array:
+	var out := []
+	for w in sheet_workers(sid, mid):
+		var p := person(w.person_id)
+		if p.is_empty() or p.get("archived", false):
+			continue
+		var ordered := ordered_posts(w.get("posts", []))
+		if not ordered.is_empty():
+			out.append({"person_id": p.id, "posts": ordered})
+	return out
+
+
+func _mill_workers_items(mid: String) -> Array:
+	var out := []
+	for p in mill_workers(mid):
+		var ordered := posts_at(p.id, mid)
+		if not ordered.is_empty():
+			out.append({"person_id": p.id, "posts": ordered})
+	return out
+
+
+func mill_copy_source(src_mid: String, prefer_sid := "") -> Dictionary:
+	## Worker list to copy from src_mid: {workers: [{person_id, posts}], ym: String}.
+	if mill(src_mid).is_empty():
+		return {"workers": [], "ym": ""}
+	if prefer_sid != "":
+		var cur := _sheet_workers_items(prefer_sid, src_mid)
+		if not cur.is_empty():
+			return {"workers": cur, "ym": String(sheet(prefer_sid).get("ym", ""))}
+		for sh in sheets_list():
+			var from_sh := _sheet_workers_items(sh.id, src_mid)
+			if not from_sh.is_empty():
+				return {"workers": from_sh, "ym": String(sh.ym)}
+		return {"workers": _mill_workers_items(src_mid), "ym": ""}
+	var perm := _mill_workers_items(src_mid)
+	if not perm.is_empty():
+		return {"workers": perm, "ym": ""}
+	for sh in sheets_list():
+		var from_sh := _sheet_workers_items(sh.id, src_mid)
+		if not from_sh.is_empty():
+			return {"workers": from_sh, "ym": String(sh.ym)}
+	return {"workers": [], "ym": ""}
+
+
+func has_copyable_mill(except_mid: String, prefer_sid := "") -> bool:
+	for m in mills_list():
+		if m.id != except_mid and not mill_copy_source(m.id, prefer_sid).workers.is_empty():
+			return true
+	return false
+
+
+func _filter_copy_items(items: Array, only_pids: Array) -> Array:
+	if only_pids.is_empty():
+		return items
+	var keep := {}
+	for pid in only_pids:
+		keep[pid] = true
+	var out := []
+	for item in items:
+		if keep.has(item.person_id):
+			out.append(item)
+	return out
+
+
+func copy_mill_workers(dst_mid: String, src_mid: String, only_pids: Array = [], source_sid := "") -> int:
+	if dst_mid == src_mid or mill(dst_mid).is_empty() or mill(src_mid).is_empty():
+		return 0
+	var src := mill_copy_source(src_mid, source_sid)
+	var items := _filter_copy_items(src.workers, only_pids)
+	var added := _apply_mill_workers(dst_mid, items)
+	if added > 0:
+		log_event("workers_copied", [mill(src_mid).name, mill(dst_mid).name, added])
+		save()
+	return added
+
+
+func sheet_copy_mill_workers(sid: String, dst_mid: String, src_mid: String, only_pids: Array = [], source_sid := "") -> int:
+	var sh := sheet(sid)
+	if dst_mid == src_mid or sh.is_empty() or mill(dst_mid).is_empty() or mill(src_mid).is_empty():
+		return 0
+	var src := mill_copy_source(src_mid, source_sid if source_sid != "" else sid)
+	var items := _filter_copy_items(src.workers, only_pids)
+	if items.is_empty():
+		return 0
+	var added_mill := false
+	if _sheet_mill(sid, dst_mid).is_empty():
+		sh.mills.append({"mill_id": dst_mid, "workers": []})
+		log_event("sheet_mill_added", [sh.ym, mill(dst_mid).name])
+		added_mill = true
+	var added := _apply_sheet_workers(sid, dst_mid, items)
+	if added > 0:
+		log_event("sheet_workers_copied", [sh.ym, mill(src_mid).name, mill(dst_mid).name, added])
+		save()
+	elif added_mill:
+		save()
+	return added
 
 
 # --------------------------------------------------------------------------

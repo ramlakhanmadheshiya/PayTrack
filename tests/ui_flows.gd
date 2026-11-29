@@ -167,29 +167,54 @@ func _run() -> void:
 	await wait(4)
 	check(app.top_page() is SheetMillPage, "sheet mill page")
 
-	# Add people with only a name; work is set from the mill.
+	# Add multiple workers at once (including a master with salary) in AddWorkersSheet.
+	SheetMillPage.add_worker(sh.id, mid)
+	await wait()
+	var aw: AddWorkersSheet = app.top_sheet()
+	check(aw is AddWorkersSheet and aw.mill_id == mid, "add workers sheet opened")
+	aw.default_posts = ["F", "H"]
 	for n in ["Worker A", "Worker B", "Head C", "Member D", "Master E"]:
-		SheetMillPage.add_worker(sh.id, mid)
-		await wait()
-		var aw: Sheet = app.top_sheet()
-		var pl: PersonList = null
-		for c in aw.body.get_children():
-			if c is PersonList:
-				pl = c
-		pl.on_add.call(n)
-		await wait(4)
-		var ws: SheetWorkSheet = app.top_sheet()
-		check(ws is SheetWorkSheet and ws.mill_id == mid, "work sheet for the mill")
-		ws.posts = ["BM"] if n.begins_with("Master") else ["F", "H"]
-		ws.salary = 22000
-		ws.build()
-		ws._save()
-		await wait(10)
+		aw._add_new_name(n)
+	for tid in aw.new_people:
+		if aw.new_people[tid] == "Master E":
+			aw.selected_posts[tid] = ["BM"]
+			aw.salaries[tid] = 22000.0
+	aw._rebuild_all()
+	await wait(2)
+	aw._save()
+	await wait(10)
 	var order := []
 	for w in DB.sheet_workers(sh.id, mid):
 		order.append(DB.person(w.person_id).name)
 	check(order == ["Worker A", "Worker B", "Head C", "Member D", "Master E"], "sheet keeps the order added")
 	check(DB.sheet_worker_count(sh.id) == 5, "five on the sheet")
+
+	# Copy all workers from Mill One to a second mill via CopyWorkersSheet.
+	var m2_rec: Dictionary = DB.add_mill("Mill Two", 300, 450)
+	DB.sheet_add_mills(sh.id, [m2_rec.id])
+	CopyWorkersSheet.open_from(m2_rec.id, sh.id)
+	await wait(4)
+	var cw: CopyWorkersSheet = app.top_sheet()
+	check(cw is CopyWorkersSheet, "copy workers sheet opened")
+	cw._pick_source(mid)
+	await wait(2)
+	check(cw.selected.size() == 5, "all 5 workers pre-selected for copy (got %d)" % cw.selected.size())
+	cw._save_from()
+	await wait(10)
+	check(DB.sheet_workers(sh.id, m2_rec.id).size() == 5, "all 5 workers copied to Mill Two")
+	# Also verify Copy TO other mills works from a mill with workers.
+	var m3_rec: Dictionary = DB.add_mill("Mill Three", 310, 460)
+	CopyWorkersSheet.open_to(mid, sh.id)
+	await wait(4)
+	var cw_to: CopyWorkersSheet = app.top_sheet()
+	cw_to.target_mills = [m3_rec.id]
+	cw_to._save_to()
+	await wait(10)
+	check(DB.sheet_workers(sh.id, m3_rec.id).size() == 5, "copied to Mill Three via copy-to flow")
+	# Clean up extra test mills so later people/balance assertions match the original 1-mill setup.
+	DB.delete_mill(m2_rec.id)
+	DB.delete_mill(m3_rec.id)
+	await wait(4)
 	# Attendance written on the sheet before payday fills the payment page.
 	var wa := DB.find_person_by_name("Worker A")
 	DB.sheet_set_att(sh.id, mid, wa.id, "F", "att", 24.0)
@@ -548,6 +573,41 @@ func _run() -> void:
 	await wait(4)
 	app.top_sheet().close()
 	await wait(10)
+
+	# MillEditSheet Workers section + multi-add existing people + copy between mills (non-sheet).
+	var dest_mill: Dictionary = DB.add_mill("Copy Dest", 250, 350)
+	MillEditSheet.open(dest_mill.id)
+	await wait(4)
+	var dms: MillEditSheet = app.top_sheet()
+	check(dms._workers_box != null, "MillEditSheet shows workers box")
+	AddWorkersSheet.open(dest_mill.id, "", dms._rebuild_workers)
+	await wait(4)
+	var aw2: AddWorkersSheet = app.top_sheet()
+	aw2._toggle_person(DB.find_person_by_name("Worker A").id)
+	aw2._toggle_person(DB.find_person_by_name("Worker B").id)
+	aw2._toggle_worker_post(DB.find_person_by_name("Worker A").id, "F")
+	aw2._save()
+	await wait(8)
+	check(DB.mill_workers(dest_mill.id).size() == 2, "multi-added 2 existing people from MillEditSheet")
+	check(DB.posts_at(DB.find_person_by_name("Worker A").id, dest_mill.id) == ["F", "H"], "custom post toggle kept")
+	CopyWorkersSheet.open_from(dest_mill.id, "", dms._rebuild_workers)
+	await wait(4)
+	var cw2: CopyWorkersSheet = app.top_sheet()
+	cw2._pick_source(mid)
+	await wait(2)
+	check(cw2.selected.size() == 3, "only remaining 3 workers pre-selected for copy (got %d)" % cw2.selected.size())
+	cw2._save_from()
+	await wait(8)
+	check(DB.mill_workers(dest_mill.id).size() == 5, "all 5 workers now in Copy Dest")
+	dms.close()
+	await wait(10)
+	DB.delete_mill(dest_mill.id)
+
+	# Activity log formatting for batch add and copy events.
+	var log_txt := ActivityPage.text_of({"k": "sheet_workers_copied", "a": ["2026-10", "Mill One", "Mill Two", 5]})
+	check("Mill One" in log_txt and "Mill Two" in log_txt and "5" in log_txt, "activity formats sheet_workers_copied")
+	var log_txt2 := ActivityPage.text_of({"k": "workers_copied", "a": ["Mill One", "Mill Two", 5]})
+	check("Mill One" in log_txt2 and "Mill Two" in log_txt2 and "5" in log_txt2, "activity formats workers_copied")
 
 	print("UI flows: %d checks, %d failed" % [checks, fails])
 	get_tree().quit(1 if fails > 0 else 0)
